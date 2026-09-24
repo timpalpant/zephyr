@@ -13,11 +13,24 @@
 
 #include "adc_esp32.h"
 
+#include <errno.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/irq.h>
 #include <esp_gpio_port.h>
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(adc_esp32, CONFIG_ADC_LOG_LEVEL);
+
+/* Only C2/C5/C6/H2 (and P4) expose ADC_DIGI_CLK_SRC_XTAL. Classic ESP32,
+ * C3, S2 and S3 only have APB/APLL/PLL_F160M variants, so fall back to the
+ * SoC default there. The XTAL selection matters for modem-sleep tolerance
+ * on the C6, whose default PLL_F80M source belongs to the modem domain. */
+#if defined(CONFIG_SOC_SERIES_ESP32C2) || defined(CONFIG_SOC_SERIES_ESP32C5) || \
+	defined(CONFIG_SOC_SERIES_ESP32C6) || defined(CONFIG_SOC_SERIES_ESP32H2)
+#define ADC_ESP32_ONESHOT_CLK_SRC ADC_DIGI_CLK_SRC_XTAL
+#else
+#define ADC_ESP32_ONESHOT_CLK_SRC ADC_DIGI_CLK_SRC_DEFAULT
+#endif
 
 #define ADC_RESOLUTION_MIN SOC_ADC_DIGI_MIN_BITWIDTH
 #define ADC_RESOLUTION_MAX SOC_ADC_DIGI_MAX_BITWIDTH
@@ -169,8 +182,42 @@ static int adc_esp32_read(const struct device *dev, const struct adc_sequence *s
 		return -ENOTSUP;
 	}
 
+	/*
+	 * Mirror ESP-IDF's adc_oneshot_read() around the conversion, which
+	 * upstream's bounded DONE poll and arbiter lock leave partly open once
+	 * Wi-Fi modem sleep starts gating clocks between beacons:
+	 *
+	 * - Keep an explicit vote on the selected source (XTAL on the C6, see
+	 *   ADC_ESP32_ONESHOT_CLK_SRC) across the conversion, as IDF does;
+	 *   ANALOG_CLOCK_ENABLE only holds the regi2c register-access leaf.
+	 *
+	 * - Setup, calibration and trigger share SAR control registers with the
+	 *   modem's own analog-block accesses. Running the sequence with
+	 *   interrupts locked keeps a modem interrupt from reprogramming the unit
+	 *   mid-conversion and handing back a half-latched result as success.
+	 */
 	adc_lock_acquire(data->hal.unit);
+
+	unsigned int ps_key = irq_lock();
+
+	if (esp_clk_tree_enable_src((soc_module_clk_t)data->hal.clk_src, true) != ESP_OK) {
+		irq_unlock(ps_key);
+		adc_lock_release(data->hal.unit);
+		return -EIO;
+	}
+
 	ANALOG_CLOCK_ENABLE();
+
+#if defined(CONFIG_SOC_SERIES_ESP32C6)
+	/* Modem sleep can clear both PCR gates after device initialization.
+	 * A source-clock vote does not reopen them: setup writes are ignored
+	 * with the register gate closed, and conversion never completes with
+	 * the function gate closed. Restore both under the conversion lock,
+	 * before touching the ADC registers.
+	 */
+	adc_ll_enable_bus_clock(true);
+	adc_ll_enable_func_clock(true);
+#endif
 
 	adc_oneshot_hal_setup(&data->hal, channel_id);
 
@@ -181,6 +228,11 @@ static int adc_esp32_read(const struct device *dev, const struct adc_sequence *s
 	valid = adc_oneshot_hal_convert(&data->hal, &acq_raw);
 
 	ANALOG_CLOCK_DISABLE();
+
+	esp_clk_tree_enable_src((soc_module_clk_t)data->hal.clk_src, false);
+
+	irq_unlock(ps_key);
+
 	adc_lock_release(data->hal.unit);
 
 	if (!valid) {
@@ -378,7 +430,7 @@ static int adc_esp32_init(const struct device *dev)
 	clock_control_on(conf->clock_dev, conf->clock_subsys);
 #endif
 
-	esp_clk_tree_src_get_freq_hz(ADC_DIGI_CLK_SRC_DEFAULT,
+	esp_clk_tree_src_get_freq_hz(ADC_ESP32_ONESHOT_CLK_SRC,
 				     ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &clock_src_hz);
 
 	if (!device_is_ready(conf->gpio_port) ||
@@ -397,7 +449,7 @@ static int adc_esp32_init(const struct device *dev)
 	adc_oneshot_hal_cfg_t config = {
 		.unit = conf->unit,
 		.work_mode = ADC_HAL_SINGLE_READ_MODE,
-		.clk_src = ADC_DIGI_CLK_SRC_DEFAULT,
+		.clk_src = ADC_ESP32_ONESHOT_CLK_SRC,
 		.clk_src_freq_hz = clock_src_hz,
 		.conv_timeout_us = CONFIG_ADC_ESP32_CONVERSION_TIMEOUT_US,
 	};
