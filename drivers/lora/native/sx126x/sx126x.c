@@ -405,6 +405,41 @@ static int sx126x_set_rx(const struct device *dev, uint32_t timeout_ms)
 	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_RX, buf, 3);
 }
 
+static int sx126x_set_cad_params(const struct device *dev)
+{
+	const struct sx126x_data *data = dev->data;
+	uint8_t symbols = data->config.cad.symbol_num;
+	uint8_t peak = data->config.cad.detection_peak;
+	uint8_t minimum = data->config.cad.detection_minimum;
+	uint8_t buf[7];
+
+	/* SX1262 encodes 1/2/4/8/16 symbols as 0..4. */
+	switch (symbols) {
+	case LORA_CAD_SYMB_1: symbols = 0; break;
+	case LORA_CAD_SYMB_2: symbols = 1; break;
+	case LORA_CAD_SYMB_4: symbols = 2; break;
+	case LORA_CAD_SYMB_8: symbols = 3; break;
+	case LORA_CAD_SYMB_16: symbols = 4; break;
+	default: symbols = 2; break;
+	}
+	/* Semtech AN1200.48 recommendations; callers may override. */
+	if (peak == 0) {
+		peak = data->config.datarate <= SF_8 ? 22 :
+		       data->config.datarate <= SF_10 ? 23 : 24;
+	}
+	if (minimum == 0) {
+		minimum = 10;
+	}
+	buf[0] = symbols;
+	buf[1] = peak;
+	buf[2] = minimum;
+	buf[3] = 0; /* CAD-only: return to standby. */
+	buf[4] = 0;
+	buf[5] = 0;
+	buf[6] = 0;
+	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_CAD_PARAMS, buf, sizeof(buf));
+}
+
 static int sx126x_get_rx_buffer_status(const struct device *dev,
 				       uint8_t *payload_len, uint8_t *offset)
 {
@@ -834,6 +869,30 @@ static void sx126x_handle_irq_timeout(const struct device *dev)
 	}
 }
 
+static void sx126x_handle_irq_cad_done(const struct device *dev, uint16_t irq_status)
+{
+	struct sx126x_data *data = dev->data;
+	struct sx126x_cad_result result = {
+		.status = (irq_status & SX126X_IRQ_CAD_ACTIVITY_DETECTED) ? 1 : 0,
+	};
+	lora_cad_cb callback = data->cad_cb;
+	void *user_data = data->cad_cb_user_data;
+
+	data->cad_cb = NULL;
+	data->cad_cb_user_data = NULL;
+	{
+		uint16_t normal_irqs = SX126X_IRQ_TX_DONE | SX126X_IRQ_RX_DONE |
+			SX126X_IRQ_RX_TX_TIMEOUT | SX126X_IRQ_CRC_ERR;
+		sx126x_set_dio_irq_params(dev, normal_irqs, normal_irqs, 0, 0);
+	}
+	sx126x_set_sleep(dev);
+	if (callback != NULL) {
+		callback(dev, result.status != 0, user_data);
+	} else {
+		k_msgq_put(&data->cad_msgq, &result, K_NO_WAIT);
+	}
+}
+
 static void sx126x_irq_work_handler(struct k_work *work)
 {
 	struct sx126x_data *data = CONTAINER_OF(work, struct sx126x_data, irq_work);
@@ -862,6 +921,10 @@ static void sx126x_irq_work_handler(struct k_work *work)
 
 	if (irq_status & SX126X_IRQ_RX_TX_TIMEOUT) {
 		sx126x_handle_irq_timeout(dev);
+	}
+
+	if (irq_status & SX126X_IRQ_CAD_DONE) {
+		sx126x_handle_irq_cad_done(dev, irq_status);
 	}
 
 	/* Re-enable the DIO1 interrupt for the next event (unless sleeping) */
@@ -1263,6 +1326,118 @@ static int sx126x_lora_recv_async(const struct device *dev,
 	return 0;
 }
 
+static int sx126x_lora_cad_async(const struct device *dev, lora_cad_cb cb,
+				 void *user_data)
+{
+	struct sx126x_data *data = dev->data;
+	const uint16_t irq_mask = SX126X_IRQ_CAD_DONE | SX126X_IRQ_CAD_ACTIVITY_DETECTED;
+	int ret;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	if (cb == NULL) {
+		/* Cancel a CAD in progress */
+		data->cad_cb = NULL;
+		data->cad_cb_user_data = NULL;
+		if (atomic_cas(&data->state, SX126X_STATE_CAD, SX126X_STATE_IDLE)) {
+			uint16_t normal_irqs = SX126X_IRQ_TX_DONE | SX126X_IRQ_RX_DONE |
+					       SX126X_IRQ_RX_TX_TIMEOUT | SX126X_IRQ_CRC_ERR;
+
+			sx126x_set_standby(dev, SX126X_STANDBY_RC);
+			sx126x_set_dio_irq_params(dev, normal_irqs, normal_irqs, 0, 0);
+			sx126x_set_sleep(dev);
+		}
+		k_mutex_unlock(&data->lock);
+		return 0;
+	}
+
+	if (!data->config_valid) {
+		LOG_ERR("Not configured");
+		k_mutex_unlock(&data->lock);
+		return -EINVAL;
+	}
+
+	if (!atomic_cas(&data->state, SX126X_REST_STATE, SX126X_STATE_CAD)) {
+		LOG_ERR("Busy");
+		k_mutex_unlock(&data->lock);
+		return -EBUSY;
+	}
+
+	ret = sx126x_ensure_ready(dev);
+	if (ret < 0) {
+		k_mutex_unlock(&data->lock);
+		atomic_set(&data->state, SX126X_REST_STATE);
+		return ret;
+	}
+
+	data->cad_cb = cb;
+	data->cad_cb_user_data = user_data;
+
+	ret = sx126x_set_cad_params(dev);
+	if (ret < 0) {
+		goto out_error;
+	}
+
+	ret = sx126x_set_dio_irq_params(dev, irq_mask, irq_mask, 0, 0);
+	if (ret < 0) {
+		goto out_error;
+	}
+
+	sx126x_set_rf_path(dev, true, false);
+
+	ret = sx126x_hal_write_cmd(dev, SX126X_CMD_SET_CAD, NULL, 0);
+	if (ret < 0) {
+		goto out_error;
+	}
+
+	k_mutex_unlock(&data->lock);
+	return 0;
+
+out_error:
+	data->cad_cb = NULL;
+	data->cad_cb_user_data = NULL;
+	{
+		uint16_t normal_irqs = SX126X_IRQ_TX_DONE | SX126X_IRQ_RX_DONE |
+				       SX126X_IRQ_RX_TX_TIMEOUT | SX126X_IRQ_CRC_ERR;
+
+		sx126x_set_dio_irq_params(dev, normal_irqs, normal_irqs, 0, 0);
+	}
+	sx126x_set_sleep(dev);
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
+static void sx126x_sync_cad_cb(const struct device *dev, bool detected, void *user_data)
+{
+	struct sx126x_data *data = dev->data;
+	struct sx126x_cad_result result = { .status = detected ? 1 : 0 };
+
+	ARG_UNUSED(user_data);
+	k_msgq_put(&data->cad_msgq, &result, K_NO_WAIT);
+}
+
+static int sx126x_lora_cad(const struct device *dev, k_timeout_t timeout)
+{
+	struct sx126x_data *data = dev->data;
+	struct sx126x_cad_result result;
+	int ret;
+
+	k_msgq_purge(&data->cad_msgq);
+
+	ret = sx126x_lora_cad_async(dev, sx126x_sync_cad_cb, NULL);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = k_msgq_get(&data->cad_msgq, &result, timeout);
+	if (ret < 0) {
+		sx126x_lora_cad_async(dev, NULL, NULL);
+		return -ETIMEDOUT;
+	}
+
+	return result.status;
+}
+
 /*
  * Read this if you have trouble making the duty cycle working reliably.
  * I have wasted many hours on this so I'm passing this along.
@@ -1606,6 +1781,8 @@ static DEVICE_API(lora, sx126x_lora_api) = {
 	.airtime = sx126x_lora_airtime,
 	.test_cw = sx126x_lora_test_cw,
 	.rssi = sx126x_lora_rssi,
+	.cad = sx126x_lora_cad,
+	.cad_async = sx126x_lora_cad_async,
 };
 
 #ifdef CONFIG_PM_DEVICE
@@ -1635,6 +1812,8 @@ static int sx126x_init(const struct device *dev)
 		    sizeof(struct sx126x_tx_result), 1);
 	k_msgq_init(&data->rx_msgq, (char *)&data->rx_result,
 		    sizeof(struct sx126x_rx_result), 1);
+	k_msgq_init(&data->cad_msgq, (char *)&data->cad_result,
+		    sizeof(struct sx126x_cad_result), 1);
 	k_work_init(&data->irq_work, sx126x_irq_work_handler);
 	data->dev = dev;
 	atomic_set(&data->state, SX126X_STATE_IDLE);
