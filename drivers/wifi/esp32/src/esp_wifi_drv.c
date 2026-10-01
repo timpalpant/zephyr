@@ -1637,6 +1637,8 @@ static int esp32_wifi_connect(const struct device *dev __unused, struct net_if *
 	wifi_config_t wifi_config;
 
 	memset(&wifi_config, 0, sizeof(wifi_config_t));
+	/* Announce the listen interval in the initial association request. */
+	wifi_config.sta.listen_interval = CONFIG_ESP32_WIFI_STA_LISTEN_INTERVAL;
 
 	memcpy(wifi_config.sta.ssid, params->ssid, params->ssid_length);
 	wifi_config.sta.ssid[params->ssid_length] = '\0';
