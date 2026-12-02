@@ -206,13 +206,15 @@ static int gnss_luatos_air530z_init(const struct device *dev)
 		return ret;
 	}
 
-	/* setup on-off gpio for power management */
-	if (!gpio_is_ready_dt(&config->on_off_gpio)) {
-		LOG_ERR("on-off GPIO device not ready");
-		return -ENODEV;
-	}
+	/* setup on-off gpio for power management, if one is wired */
+	if (config->on_off_gpio.port != NULL) {
+		if (!gpio_is_ready_dt(&config->on_off_gpio)) {
+			LOG_ERR("on-off GPIO device not ready");
+			return -ENODEV;
+		}
 
-	gpio_pin_configure_dt(&config->on_off_gpio, GPIO_OUTPUT_HIGH);
+		gpio_pin_configure_dt(&config->on_off_gpio, GPIO_OUTPUT_HIGH);
+	}
 
 	return 0;
 }
@@ -250,12 +252,16 @@ static int luatos_air530z_pm_action(const struct device *dev, enum pm_device_act
 
 	switch (action) {
 	case PM_DEVICE_ACTION_SUSPEND:
-		gpio_pin_set_dt(&config->on_off_gpio, 0);
+		if (config->on_off_gpio.port != NULL) {
+			gpio_pin_set_dt(&config->on_off_gpio, 0);
+		}
 		ret = modem_pipe_close(data->uart_pipe, K_SECONDS(10));
 		break;
 
 	case PM_DEVICE_ACTION_RESUME:
-		gpio_pin_set_dt(&config->on_off_gpio, 1);
+		if (config->on_off_gpio.port != NULL) {
+			gpio_pin_set_dt(&config->on_off_gpio, 1);
+		}
 		ret = luatos_air530z_pm_resume(dev);
 		break;
 
