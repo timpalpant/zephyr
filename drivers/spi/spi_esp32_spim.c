@@ -202,7 +202,7 @@ static void spi_esp32_dma_tx_start(const struct device *dev, uint8_t *buf, size_
 }
 #endif /* SOC_GDMA_SUPPORTED */
 
-static int IRAM_ATTR spi_esp32_transfer(const struct device *dev)
+static int IRAM_ATTR spi_esp32_transfer_start(const struct device *dev)
 {
 	struct spi_esp32_data *data = dev->data;
 	const struct spi_esp32_config *cfg = dev->config;
@@ -390,12 +390,36 @@ static int IRAM_ATTR spi_esp32_transfer(const struct device *dev)
 	}
 
 	/* send data */
+	data->chunk_tx_temp = tx_temp;
+	data->chunk_rx_temp = rx_temp;
+	data->chunk_len_bytes = transfer_len_bytes;
+	data->chunk_len_frames = transfer_len_frames;
+	data->chunk_in_flight = true;
 	spi_hal_user_start(hal);
 	spi_context_update_tx(&data->ctx, data->dfs, transfer_len_frames);
+	return 0;
 
-	while (!spi_hal_usr_is_done(hal)) {
-		/* nop */
-	}
+free:
+	k_free(tx_temp);
+	k_free(rx_temp);
+
+	return err;
+}
+
+/* The second half of a chunk, once the hardware is done with it. */
+static void IRAM_ATTR spi_esp32_transfer_finish(const struct device *dev)
+{
+	struct spi_esp32_data *data = dev->data;
+	const struct spi_esp32_config *cfg = dev->config;
+	struct spi_context *ctx = &data->ctx;
+	spi_hal_context_t *hal = &data->hal;
+	spi_hal_trans_config_t *hal_trans = &data->trans_config;
+	uint8_t *rx_temp = data->chunk_rx_temp;
+	uint8_t *tx_temp = data->chunk_tx_temp;
+	size_t transfer_len_bytes = data->chunk_len_bytes;
+	size_t transfer_len_frames = data->chunk_len_frames;
+
+	data->chunk_in_flight = false;
 
 #if defined(SOC_GDMA_SUPPORTED)
 	if (cfg->dma_enabled) {
@@ -424,11 +448,25 @@ static int IRAM_ATTR spi_esp32_transfer(const struct device *dev)
 
 	spi_context_update_rx(&data->ctx, data->dfs, transfer_len_frames);
 
-free:
 	k_free(tx_temp);
 	k_free(rx_temp);
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(cfg);
+}
 
-	return err;
+static int IRAM_ATTR spi_esp32_transfer(const struct device *dev)
+{
+	struct spi_esp32_data *data = dev->data;
+	int err = spi_esp32_transfer_start(dev);
+
+	if (err != 0) {
+		return err;
+	}
+	while (!spi_hal_usr_is_done(&data->hal)) {
+		/* nop */
+	}
+	spi_esp32_transfer_finish(dev);
+	return 0;
 }
 
 #ifdef CONFIG_ESP32_SPI_TARGET
@@ -565,6 +603,30 @@ static void IRAM_ATTR spi_esp32_isr(void *arg)
 		return;
 	}
 #endif /* CONFIG_ESP32_SPI_TARGET */
+
+	if (cfg->dma_enabled) {
+		/* One chunk per interrupt: the DMA moves it while the CPU is
+		 * free, and its trans-done interrupt brings us back.
+		 */
+		spi_ll_clear_int_stat(cfg->spi);
+		if (data->chunk_in_flight) {
+			spi_esp32_transfer_finish(dev);
+		}
+		if (spi_esp32_transfer_ongoing(data)) {
+			int err = spi_esp32_transfer_start(dev);
+
+			if (err == 0) {
+				return;
+			}
+			spi_esp32_complete(dev, data, cfg->spi, err);
+		} else {
+			spi_esp32_complete(dev, data, cfg->spi, 0);
+		}
+#if CONFIG_PM
+		spi_esp32_pm_policy_state_lock_put(dev);
+#endif
+		return;
+	}
 
 	do {
 		spi_esp32_transfer(dev);
@@ -1044,6 +1106,7 @@ static int transceive(const struct device *dev,
 	spi_context_cs_control(&data->ctx, true);
 
 #ifdef CONFIG_SPI_ESP32_INTERRUPT
+	data->chunk_in_flight = false;
 	spi_ll_enable_int(cfg->spi);
 	spi_ll_set_int_stat(cfg->spi);
 

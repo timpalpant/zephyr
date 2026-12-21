@@ -74,6 +74,15 @@ struct spi_esp32_data {
 	size_t target_rx_seg_cnt;
 #endif
 	uint8_t dfs;
+	/* One chunk's transfer, between spi_esp32_transfer_start() and
+	 * spi_esp32_transfer_finish(). With interrupts and DMA the chunk runs
+	 * while the CPU does other work, and the ISR finishes it.
+	 */
+	bool chunk_in_flight;
+	uint8_t *chunk_tx_temp;
+	uint8_t *chunk_rx_temp;
+	size_t chunk_len_bytes;
+	size_t chunk_len_frames;
 	uint32_t clock_source_hz;
 #if CONFIG_PM
 	bool pm_policy_state_on;
