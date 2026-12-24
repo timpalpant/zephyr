@@ -1879,7 +1879,7 @@ if(CONFIG_BUILD_OUTPUT_UF2)
     endif()
   endif()
 
-  if(CONFIG_BUILD_OUTPUT_HEX)
+  if(CONFIG_BUILD_OUTPUT_HEX AND NOT CONFIG_BUILD_OUTPUT_UF2_FROM_BIN)
     # HEX format embeds addresses, so no -b flag is needed.
     # This method is required for mapped-partition.
     list(APPEND

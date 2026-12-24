@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config UDC_WCH_X035
+	bool "WCH CH32X035 USB device controller driver"
+	default y
+	depends on DT_HAS_WCH_CH32X035_USBFS_ENABLED
+	help
+	  Driver for the full-speed USB device controller in the CH32X035.
+	  SETUP packets are handled on the UDC work queue, which is the system
+	  work queue unless UDC_WORKQUEUE is enabled.
