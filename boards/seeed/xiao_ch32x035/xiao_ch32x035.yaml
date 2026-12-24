@@ -1,0 +1,17 @@
+identifier: xiao_ch32x035
+name: Seeed Studio XIAO CH32X035
+type: mcu
+arch: riscv
+ram: 20
+flash: 46
+toolchain:
+  - zephyr
+supported:
+  - gpio
+  - i2c
+  - pwm
+  - spi
+  - uart
+  - usbd
+  - watchdog
+vendor: seeed

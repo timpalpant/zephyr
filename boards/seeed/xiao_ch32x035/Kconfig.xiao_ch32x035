@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_XIAO_CH32X035
+	select HAS_FLASH_LOAD_OFFSET
+	select SOC_CH32X035
