@@ -1,0 +1,53 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pinctrl/ch32x035-pinctrl.h>
+
+&pinctrl {
+	/* D6 TX, D7 RX */
+	usart1_default: usart1_default {
+		group1 {
+			pinmux = <USART1_TX_PB10_0>;
+			output-high;
+			drive-push-pull;
+		};
+
+		group2 {
+			pinmux = <USART1_RX_PB11_0>;
+			bias-pull-up;
+		};
+	};
+
+	/* D8 SCK, D9 MISO, D10 MOSI */
+	spi1_default: spi1_default {
+		group1 {
+			pinmux = <SPI1_CK_PA5_0>, <SPI1_MOSI_PA7_0>;
+			output-low;
+			drive-push-pull;
+		};
+
+		group2 {
+			pinmux = <SPI1_MISO_PA6_0>;
+			bias-pull-up;
+		};
+	};
+
+	/* D4 SDA, D5 SCL */
+	i2c1_default: i2c1_default {
+		group1 {
+			pinmux = <I2C1_SDA_PC19_5>, <I2C1_SCL_PC18_5>;
+			output-high;
+			drive-open-drain;
+		};
+	};
+
+	/* D0 */
+	tim2_ch1_default: tim2_ch1_default {
+		group1 {
+			pinmux = <TIM2_CH1_PA0_0>;
+			output-low;
+			drive-push-pull;
+		};
+	};
+};

@@ -1,0 +1,6 @@
+board:
+  name: xiao_ch32x035
+  full_name: XIAO CH32X035
+  vendor: seeed
+  socs:
+    - name: ch32x035

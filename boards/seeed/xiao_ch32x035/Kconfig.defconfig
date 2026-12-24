@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+
+if BOARD_XIAO_CH32X035
+
+# TinyUF2 numbers the flash from 0, the image is linked at 0x08000000.
+config BUILD_OUTPUT_UF2_FROM_BIN
+	default y if BUILD_OUTPUT_UF2
+
+config BUILD_OUTPUT_UF2_FAMILY_ID
+	default "0x699b62ec" if BUILD_OUTPUT_UF2
+
+if USB_DEVICE_STACK_NEXT
+
+# The descriptors and control transfers of small devices fit in less.
+config UDC_BUF_POOL_SIZE
+	default 512
+
+endif # USB_DEVICE_STACK_NEXT
+
+endif # BOARD_XIAO_CH32X035
