@@ -874,6 +874,15 @@ config BUILD_OUTPUT_UF2_USE_FLASH_BASE
 config BUILD_OUTPUT_UF2_USE_FLASH_OFFSET
 	bool
 
+config BUILD_OUTPUT_UF2_FROM_BIN
+	bool
+	depends on BUILD_OUTPUT_BIN
+	help
+	  Convert the binary instead of the HEX file, using the address given by
+	  BUILD_OUTPUT_UF2_USE_FLASH_BASE and BUILD_OUTPUT_UF2_USE_FLASH_OFFSET.
+	  For bootloaders which address the flash from 0 rather than from where
+	  the image is linked.
+
 endif # BUILD_OUTPUT_UF2
 
 config BUILD_OUTPUT_STRIPPED

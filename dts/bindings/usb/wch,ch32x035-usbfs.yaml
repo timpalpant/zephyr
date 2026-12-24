@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  WCH CH32X035 USB full-speed controller (USBFS), device mode.
+
+  D- and D+ are fixed to PC16 and PC17. The clocks are, in order, the
+  controller, the AFIO block (transceiver control) and GPIO port C.
+
+  Endpoint buffers are allocated statically: 64 bytes for endpoint 0 and 128
+  bytes for each further endpoint. Lower num-bidir-endpoints to save RAM.
+
+compatible: "wch,ch32x035-usbfs"
+
+include: usb-ep.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  wch,vdd-5v:
+    type: boolean
+    description: |
+      VDD is 5 V. Selects the transceiver's internal limiter and the matching
+      D+ pull-up. Leave unset when the chip runs from 3.3 V.
