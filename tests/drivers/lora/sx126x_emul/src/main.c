@@ -23,8 +23,8 @@
 #define REST_MODE                                                                                  \
 	(IS_ENABLED(CONFIG_PM_DEVICE_RUNTIME) ? SX126X_EMUL_MODE_SLEEP : SX126X_EMUL_MODE_STDBY_RC)
 
-/* IRQs the driver routes to DIO1: TX done, RX done, CRC error and timeout */
-#define DRIVER_IRQ_MASK (BIT(0) | BIT(1) | BIT(6) | BIT(9))
+/* IRQs the driver routes to DIO1: TX done, RX done, CRC error, CAD done and detected, timeout */
+#define DRIVER_IRQ_MASK (BIT(0) | BIT(1) | BIT(6) | BIT(7) | BIT(8) | BIT(9))
 
 /* Register addresses from the datasheet */
 #define REG_RETENTION_LIST 0x029F
@@ -34,6 +34,7 @@
 /* Opcodes and IRQs from the datasheet */
 #define OP_SET_STANDBY 0x80
 #define OP_SET_TX      0x83
+#define OP_CAD_PARAMS  0x88
 #define IRQ_RX_DONE    BIT(1)
 
 #define RX_GAIN_BOOSTED     0x96
@@ -722,6 +723,87 @@ ZTEST(sx126x_emul, test_irq_rx_done_during_recv_timeout)
 	zassert_equal(lora_recv(lora_dev, buf, sizeof(buf), K_SECONDS(1), NULL, NULL),
 		      strlen(payload));
 	zassert_mem_equal(buf, payload, strlen(payload));
+
+	radio_assert_rested();
+}
+
+ZTEST(sx126x_emul, test_cad)
+{
+	static struct cmd_hook hook;
+	static const char payload[] = "busy";
+	uint8_t buf[16];
+
+	hook = (struct cmd_hook){.opcode = OP_CAD_PARAMS};
+	lora_configure_default();
+	sx126x_emul_cmd_cb_set(lora_emul, cmd_hook_cb, &hook);
+
+	zassert_equal(lora_cad(lora_dev, K_MSEC(100)), 0, "Activity on a clear channel");
+	/* Four symbols, and the thresholds for SF7 */
+	zassert_mem_equal(hook.params, ((uint8_t[]){0x02, 22, 10, 0x00}), 4);
+	radio_assert_rested();
+
+	rx_packet_queue(payload, -60, 10, false);
+	zassert_equal(lora_cad(lora_dev, K_MSEC(100)), 1, "No activity on a busy channel");
+	radio_assert_rested();
+
+	/* The interrupts of a reception still arrive */
+	zassert_equal(lora_recv(lora_dev, buf, sizeof(buf), K_SECONDS(1), NULL, NULL),
+		      strlen(payload));
+
+	radio_assert_rested();
+}
+
+ZTEST(sx126x_emul, test_cad_params)
+{
+	static struct cmd_hook hook;
+	struct lora_modem_config cfg;
+
+	hook = (struct cmd_hook){.opcode = OP_CAD_PARAMS};
+	lora_cfg_default(&cfg);
+	cfg.cad.symbol_num = LORA_CAD_SYMB_16;
+	cfg.cad.detection_peak = 30;
+	cfg.cad.detection_minimum = 12;
+	zassert_ok(lora_config(lora_dev, &cfg));
+	sx126x_emul_cmd_cb_set(lora_emul, cmd_hook_cb, &hook);
+
+	zassert_equal(lora_cad(lora_dev, K_MSEC(100)), 0);
+	zassert_mem_equal(hook.params, ((uint8_t[]){0x04, 30, 12, 0x00}), 4);
+
+	radio_assert_rested();
+}
+
+struct cad_ctx {
+	struct k_sem sem;
+	bool detected;
+};
+
+static void cad_cb(const struct device *dev, bool activity_detected, void *user_data)
+{
+	struct cad_ctx *ctx = user_data;
+
+	ARG_UNUSED(dev);
+
+	ctx->detected = activity_detected;
+	k_sem_give(&ctx->sem);
+}
+
+ZTEST(sx126x_emul, test_cad_async)
+{
+	static const char payload[] = "busy";
+	struct cad_ctx ctx = {0};
+	uint8_t buf[16];
+
+	k_sem_init(&ctx.sem, 0, 1);
+	lora_configure_default();
+	rx_packet_queue(payload, -60, 10, false);
+	zassert_ok(lora_cad_async(lora_dev, cad_cb, &ctx));
+	zassert_ok(k_sem_take(&ctx.sem, K_MSEC(100)));
+	zassert_true(ctx.detected);
+	radio_assert_rested();
+
+	/* Leave nothing queued */
+	zassert_equal(lora_recv(lora_dev, buf, sizeof(buf), K_SECONDS(1), NULL, NULL),
+		      strlen(payload));
 
 	radio_assert_rested();
 }

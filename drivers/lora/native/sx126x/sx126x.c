@@ -463,6 +463,41 @@ static int sx126x_set_rx(const struct device *dev, bool continuous)
 	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_RX, buf, 3);
 }
 
+static int sx126x_set_cad_params(const struct device *dev)
+{
+	const struct sx126x_data *data = dev->data;
+	enum lora_cad_symbol_num symbols = data->config.cad.symbol_num;
+	uint8_t peak = data->config.cad.detection_peak;
+	uint8_t minimum = data->config.cad.detection_minimum;
+	uint8_t buf[7] = {0};
+
+	if (symbols == 0) {
+		symbols = LORA_CAD_SYMB_4;
+	}
+
+	/* Thresholds recommended by Semtech AN1200.48 */
+	if (peak == 0) {
+		if (data->config.datarate <= SF_8) {
+			peak = 22;
+		} else if (data->config.datarate <= SF_10) {
+			peak = 23;
+		} else {
+			peak = 24;
+		}
+	}
+	if (minimum == 0) {
+		minimum = 10;
+	}
+
+	/* 1, 2, 4, 8 and 16 symbols are encoded as 0 to 4 */
+	buf[0] = LOG2(symbols);
+	buf[1] = peak;
+	buf[2] = minimum;
+	/* The rest stays 0: return to standby afterwards, without a timeout */
+
+	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_CAD_PARAMS, buf, sizeof(buf));
+}
+
 static int sx126x_get_rx_buffer_status(const struct device *dev,
 				       uint8_t *payload_len, uint8_t *offset)
 {
@@ -633,8 +668,9 @@ static int sx126x_chip_init(const struct device *dev)
 		return ret;
 	}
 
-	/* Configure IRQs on DIO1: TX done, RX done, timeout */
+	/* Configure IRQs on DIO1: TX done, RX done, CAD done, timeout */
 	uint16_t irq_mask = SX126X_IRQ_TX_DONE | SX126X_IRQ_RX_DONE |
+			    SX126X_IRQ_CAD_DONE | SX126X_IRQ_CAD_ACTIVITY_DETECTED |
 			    SX126X_IRQ_RX_TX_TIMEOUT | SX126X_IRQ_CRC_ERR;
 	ret = sx126x_set_dio_irq_params(dev, irq_mask, irq_mask, 0, 0);
 	if (ret < 0) {
@@ -1029,6 +1065,27 @@ static int sx126x_send_packet(const struct device *dev, const uint8_t *data_buf,
 	return sx126x_set_tx(dev, timeout_ms);
 }
 
+/* Listen once for a LoRa preamble */
+static int sx126x_cad_start(const struct device *dev)
+{
+	struct sx126x_data *data = dev->data;
+	int ret;
+
+	/* The GFSK modem has no CAD */
+	if (IS_ENABLED(CONFIG_LORA_GFSK) && data->gfsk) {
+		return -ENOTSUP;
+	}
+
+	ret = sx126x_set_cad_params(dev);
+	if (ret < 0) {
+		return ret;
+	}
+
+	sx126x_set_rf_path(dev, true, false);
+
+	return sx126x_hal_write_cmd(dev, SX126X_CMD_SET_CAD, NULL, 0);
+}
+
 /* Set the radio up for the receptions that follow */
 static int sx126x_rx_prepare(const struct device *dev)
 {
@@ -1107,6 +1164,8 @@ static const struct lora_radio_ops sx126x_radio_ops = {
 	.irq_tx_done = SX126X_IRQ_TX_DONE,
 	.irq_rx_done = SX126X_IRQ_RX_DONE,
 	.irq_timeout = SX126X_IRQ_RX_TX_TIMEOUT,
+	.irq_cad_done = SX126X_IRQ_CAD_DONE,
+	.irq_cad_detected = SX126X_IRQ_CAD_ACTIVITY_DETECTED,
 	/* SetRx with the continuous timeout stays in RX after each packet */
 	.rx_continuous = true,
 	.idle = sx126x_idle,
@@ -1115,6 +1174,7 @@ static const struct lora_radio_ops sx126x_radio_ops = {
 	.irq_rearm = sx126x_hal_dio1_irq_enable,
 	.tx_check = sx126x_tx_check,
 	.tx_start = sx126x_send_packet,
+	.cad_start = sx126x_cad_start,
 	.rx_prepare = sx126x_rx_prepare,
 	.rx_start = sx126x_set_rx,
 	.rx_duty_cycle_start = sx126x_set_rx_duty_cycle,
@@ -1131,6 +1191,8 @@ static DEVICE_API(lora, sx126x_lora_api) = {
 #endif
 	.send = lora_radio_send,
 	.send_async = lora_radio_send_async,
+	.cad = lora_radio_cad,
+	.cad_async = lora_radio_cad_async,
 	.recv = lora_radio_recv,
 	.recv_async = lora_radio_recv_async,
 	.recv_duty_cycle = lora_radio_recv_duty_cycle,

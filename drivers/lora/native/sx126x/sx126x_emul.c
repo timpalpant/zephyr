@@ -84,6 +84,10 @@ LOG_MODULE_REGISTER(sx126x_emul, CONFIG_LORA_LOG_LEVEL);
 #define EMUL_LORA_CR_4_6_LI 0x06
 #define EMUL_LORA_CR_4_8_LI 0x07
 
+/* SetCadParams limits (datasheet 13.4.7) */
+#define EMUL_CAD_SYMBOLS_MAX 0x04
+#define EMUL_CAD_EXIT_RX     0x01
+
 /* TxClampConfig reset value, before the PA clamping workaround (datasheet 15.2) */
 #define EMUL_TX_CLAMP_CFG_RESET 0xC8
 /* Writing 0 stops the RTC behind the RX timeout (datasheet 15.3) */
@@ -158,6 +162,7 @@ struct sx126x_emul_data {
 	bool packet_type_set;
 	bool mod_params_set;
 	bool pkt_params_set;
+	bool cad_params_set;
 	uint8_t mod_params[EMUL_GFSK_MOD_PARAMS];
 	uint8_t pkt_params[EMUL_GFSK_PKT_PARAMS];
 	uint32_t freq_reg;
@@ -1384,6 +1389,29 @@ static void emul_set_params(const struct emul *target, uint8_t opcode, const uin
 	}
 }
 
+/*
+ * The detection takes no time here, and finds the queued packet if there is one.
+ * The packet stays queued for the reception that follows.
+ */
+static void emul_start_cad(const struct emul *target)
+{
+	struct sx126x_emul_data *data = target->data;
+
+	if (data->packet_type != SX126X_PACKET_TYPE_LORA) {
+		EMUL_ERROR(target, "SetCad with a packet type other than LoRa");
+		return;
+	}
+	if (!data->freq_set || !data->mod_params_set || !data->cad_params_set) {
+		EMUL_ERROR(target, "SetCad without frequency, modulation and CAD setup");
+	}
+	if (!emul_is_standby(data)) {
+		EMUL_ERROR(target, "SetCad outside standby (mode %d)", data->mode);
+	}
+
+	emul_raise_irq(data, SX126X_IRQ_CAD_DONE |
+			     (data->rx_pending_valid ? SX126X_IRQ_CAD_ACTIVITY_DETECTED : 0));
+}
+
 /* Datasheet 13.3.2.1: an IRQ is not generated on a DIO that has another role */
 static void emul_check_dio_masks(const struct emul *target)
 {
@@ -1467,6 +1495,21 @@ static uint32_t emul_command(const struct emul *target, const uint8_t *mosi, uin
 			}
 			busy_us = emul_start_rx(target, 0, true, sys_get_be24(&p[0]),
 						sys_get_be24(&p[3]));
+		}
+		break;
+	case SX126X_CMD_SET_CAD_PARAMS:
+		if (emul_params(target, opcode, n, 7)) {
+			if (p[0] > EMUL_CAD_SYMBOLS_MAX || p[3] > EMUL_CAD_EXIT_RX) {
+				EMUL_ERROR(target, "Invalid CAD symbols %u or exit mode %u", p[0],
+					   p[3]);
+				break;
+			}
+			data->cad_params_set = true;
+		}
+		break;
+	case SX126X_CMD_SET_CAD:
+		if (emul_params(target, opcode, n, 0)) {
+			emul_start_cad(target);
 		}
 		break;
 	case SX126X_CMD_STOP_TIMER_ON_PREAMBLE:
