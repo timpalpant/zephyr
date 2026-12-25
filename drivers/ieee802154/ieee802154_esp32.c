@@ -379,6 +379,17 @@ static int esp32_set_txpower(const struct device *dev, int16_t dbm)
 	return err == 0 ? 0 : -EIO;
 }
 
+#if defined(CONFIG_IEEE802154_RAW_MODE)
+/* Raw mode has no L2; an application that needs the ACKs overrides this. */
+__weak enum net_verdict ieee802154_handle_ack(struct net_if *iface, struct net_pkt *pkt)
+{
+	ARG_UNUSED(iface);
+	ARG_UNUSED(pkt);
+
+	return NET_OK;
+}
+#endif
+
 static int handle_ack(struct ieee802154_esp32_data *data)
 {
 	uint8_t ack_len;
@@ -388,10 +399,6 @@ static int handle_ack(struct ieee802154_esp32_data *data)
 	if (data->ack_frame == NULL || data->ack_frame_info == NULL) {
 		/* no ACK received, nothing to do */
 		return 0;
-	}
-
-	if (!IS_ENABLED(CONFIG_NET_L2_PHY_IEEE802154)) {
-		goto free_esp_ack;
 	}
 
 	if (IS_ENABLED(CONFIG_IEEE802154_L2_PKT_INCL_FCS)) {
