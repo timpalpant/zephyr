@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-if(CONFIG_XIAO_ESP32C6_EXT_ANTENNA)
+if(CONFIG_BOARD_LATE_INIT_HOOK)
   zephyr_library()
   zephyr_library_sources(board.c)
 endif()

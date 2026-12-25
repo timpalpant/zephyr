@@ -9,4 +9,6 @@ config HEAP_MEM_POOL_ADD_SIZE_BOARD
 config XIAO_ESP32C6_EXT_ANTENNA
 	bool "XIAO ESP32C6 external antenna configuration"
 	depends on BOARD_XIAO_ESP32C6_ESP32C6_HPCORE
-	select BOARD_LATE_INIT_HOOK
+	help
+	  Route the radio to the U.FL connector. The board uses its ceramic
+	  antenna without this option.
