@@ -261,12 +261,13 @@ static enum ieee802154_hw_caps esp32_get_capabilities(const struct device *dev)
 				       IEEE802154_HW_ENERGY_SCAN;
 
 	/*
-	 * Do not advertise Rx-on-when-idle when 802.15.4 light sleep is on.
-	 * That capability lets the radio interrupt turn the receiver on or off
-	 * after each frame, and that switching prevents a reliable attach.
-	 * Omitting it leaves Sleep/Receive to OpenThread.
+	 * Do not advertise Rx-on-when-idle to OpenThread when 802.15.4 light
+	 * sleep is on. That capability lets the radio interrupt turn the
+	 * receiver on or off after each frame, and that switching prevents a
+	 * reliable attach. Omitting it leaves Sleep/Receive to OpenThread.
 	 */
-	if (!IS_ENABLED(CONFIG_IEEE802154_ESP32_SLEEP_ENABLE)) {
+	if (!IS_ENABLED(CONFIG_IEEE802154_ESP32_SLEEP_ENABLE) ||
+	    !IS_ENABLED(CONFIG_NET_L2_OPENTHREAD)) {
 		caps |= IEEE802154_RX_ON_WHEN_IDLE;
 	}
 
