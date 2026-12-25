@@ -690,14 +690,52 @@ static int esp32_ed_scan(const struct device *dev, uint16_t duration, energy_sca
 	return 0;
 }
 
+static int esp32_set_auto_ack_fpb(bool enabled, enum ieee802154_fpb_mode mode)
+{
+	esp_ieee802154_pending_mode_t pending_mode = ESP_IEEE802154_AUTO_PENDING_DISABLE;
+
+	if (enabled) {
+		switch (mode) {
+		case IEEE802154_FPB_ADDR_MATCH_THREAD:
+			pending_mode = ESP_IEEE802154_AUTO_PENDING_ENABLE;
+			break;
+		case IEEE802154_FPB_ADDR_MATCH_ZIGBEE:
+			pending_mode = ESP_IEEE802154_AUTO_PENDING_ZIGBEE;
+			break;
+		default:
+			return -EINVAL;
+		}
+	}
+
+	return esp_ieee802154_set_pending_mode(pending_mode) == ESP_OK ? 0 : -EIO;
+}
+
+static int esp32_set_ack_fpb(const uint8_t *addr, bool extended, bool enabled)
+{
+	if (enabled) {
+		return esp_ieee802154_add_pending_addr(addr, !extended) == ESP_OK ? 0 : -ENOMEM;
+	}
+
+	if (addr == NULL) {
+		return esp_ieee802154_reset_pending_table(!extended) == ESP_OK ? 0 : -EIO;
+	}
+
+	return esp_ieee802154_clear_pending_addr(addr, !extended) == ESP_OK ? 0 : -ENOENT;
+}
+
 static int esp32_configure(const struct device *dev, enum ieee802154_config_type type,
 			   const struct ieee802154_config *config)
 {
 	DEVICE_DT_INST_ASSUME_ANY(dev);
 
 	switch (type) {
-	/* IEEE802154_CONFIG_ACK_FPB */
 	/* IEEE802154_CONFIG_EVENT_HANDLER */
+	case IEEE802154_CONFIG_AUTO_ACK_FPB:
+		return esp32_set_auto_ack_fpb(config->auto_ack_fpb.enabled,
+					      config->auto_ack_fpb.mode);
+	case IEEE802154_CONFIG_ACK_FPB:
+		return esp32_set_ack_fpb(config->ack_fpb.addr, config->ack_fpb.extended,
+					 config->ack_fpb.enabled);
 	case IEEE802154_CONFIG_PROMISCUOUS:
 		esp_ieee802154_set_promiscuous(config->promiscuous);
 		break;
